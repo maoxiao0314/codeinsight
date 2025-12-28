@@ -45,6 +45,7 @@ def analyze_codebase(directory):
 
                 # 初始化统计变量
                 lines = 0
+                comment_lines = 0
                 complexity = 0
                 todo_count = 0
                 fixme_count = 0
@@ -56,6 +57,22 @@ def analyze_codebase(directory):
                     with open(file_path, "r", encoding="utf-8") as f:
                         content = f.read()
                         lines = len(content.splitlines())
+                        
+                        # 简单的注释行统计 (以 #, //, /*, * 开头)
+                        # 重置文件指针再逐行读取以统计注释
+                        f.seek(0)
+                        for line in f:
+                            stripped = line.strip()
+                            if not stripped:
+                                continue
+                            if (
+                                stripped.startswith("#")
+                                or stripped.startswith("//")
+                                or stripped.startswith("/*")
+                                or stripped.startswith("*")
+                            ):
+                                comment_lines += 1
+
                 except UnicodeDecodeError:
                     lines = 0
                 except Exception:
@@ -86,6 +103,7 @@ def analyze_codebase(directory):
                         "size_kb": round(size_kb, 2),
                         "path": file_path,
                         "lines": lines,
+                        "comment_lines": comment_lines,
                         "complexity": complexity,
                         "todo": todo_count,
                         "fixme": fixme_count,
@@ -127,6 +145,119 @@ def clone_and_analyze(github_url):
                 shutil.rmtree(temp_dir)
             except Exception:
                 pass  # 忽略清理错误
+
+
+def determine_personality(df):
+    """
+    根据代码库特征判定'人格' - 数据叙事 (Data Storytelling)
+    
+    通过统计学特征给代码库贴上拟人化标签，让枯燥的数据变得生动有趣。
+    """
+    # 基础统计指标
+    total_todos = df["todo"].sum()
+    total_fixme = df["fixme"].sum()
+    total_hack = df["hack"].sum()
+    total_lines = df["lines"].sum()
+    total_comments = df["comment_lines"].sum()
+    avg_lines = df["lines"].mean() if len(df) > 0 else 0
+    max_file_lines = df["lines"].max() if len(df) > 0 else 0
+    
+    # 语言多样性（扩展名种类数）
+    unique_extensions = df["extension"].nunique()
+    
+    # 计算注释率（避免除以零）
+    comment_ratio = total_comments / total_lines if total_lines > 0 else 0
+    
+    # 检测是否混合了多种常见语言
+    extensions_set = set(df["extension"].unique())
+    web_langs = {".html", ".css", ".js", ".jsx", ".ts", ".tsx", ".vue"}
+    backend_langs = {".py", ".java", ".go", ".rb", ".php", ".cs"}
+    has_web = len(extensions_set & web_langs) > 0
+    has_backend = len(extensions_set & backend_langs) > 0
+    is_multi_lang = has_web and has_backend
+    
+    # ============================================================
+    # 人格判定规则引擎（优先级从高到低）
+    # ============================================================
+    
+    # 1. 瑞士军刀 - 多语言混杂
+    if unique_extensions >= 8 or is_multi_lang:
+        return (
+            "🔪 瑞士军刀 (The Swiss Army Knife)",
+            f"代码库使用了 {unique_extensions} 种文件类型，从前端到后端无所不能，堪称全栈战士！",
+            "success"  # 配色类型
+        )
+    
+    # 2. 拖延症晚期 - 大量 TODO
+    if total_todos > 20:
+        return (
+            "⏰ 拖延症晚期 (The Procrastinator)",
+            f"发现 {total_todos} 个 TODO 标签！建议先把坑填了再挖新的，不然技术债会滚雪球。",
+            "error"
+        )
+    
+    # 3. 梦想家 - 中等 TODO
+    if total_todos > 10:
+        return (
+            "💭 梦想家 (The Dreamer)",
+            f"有 {total_todos} 个 TODO，充满了未来的可能性。想法很多，落地需努力！",
+            "warning"
+        )
+    
+    # 4. 巨石强森 - 超大文件
+    if max_file_lines > 800:
+        return (
+            "🗿 巨石强森 (The Monolith)",
+            f"最大文件达到 {max_file_lines} 行！喜欢把所有逻辑塞进一个文件，极其强壮但也难以撼动。建议考虑拆分。",
+            "warning"
+        )
+    
+    # 5. 高冷独行侠 - 极低注释率
+    if comment_ratio < 0.01 and total_lines > 100:
+        return (
+            "❄️ 高冷独行侠 (The Silent Genius)",
+            f"注释率仅 {comment_ratio*100:.1f}%，不喜欢解释，代码高效但难以接近。建议增加必要注释。",
+            "info"
+        )
+    
+    # 6. 神秘人 - 低注释率
+    if comment_ratio < 0.05 and total_lines > 100:
+        return (
+            "🕵️ 神秘人 (The Mystery)",
+            f"注释率 {comment_ratio*100:.1f}%，只有上帝知道他在写什么。代码就是最好的文档（真的吗？）",
+            "info"
+        )
+    
+    # 7. 技术债收藏家 - 大量 FIXME/HACK
+    if (total_fixme + total_hack) > 10:
+        return (
+            "🏦 技术债收藏家 (The Debt Collector)",
+            f"发现 {total_fixme} 个 FIXME 和 {total_hack} 个 HACK，技术债务堆积如山。是时候偿还了！",
+            "error"
+        )
+    
+    # 8. 完美主义者 - 高注释率 + 低技术债
+    if comment_ratio > 0.2 and total_todos < 5 and avg_lines < 300:
+        return (
+            "💎 完美主义者 (The Perfectionist)",
+            f"注释率 {comment_ratio*100:.1f}%，技术债务少，文件大小适中。这是一个维护良好的代码库！",
+            "success"
+        )
+    
+    # 9. 极简主义者 - 文件少且小
+    if len(df) < 20 and avg_lines < 150:
+        return (
+            "🎯 极简主义者 (The Minimalist)",
+            f"仅 {len(df)} 个文件，平均 {avg_lines:.0f} 行。Less is more，追求极致简洁的代码风格。",
+            "success"
+        )
+    
+    # 10. 默认 - 实干家
+    return (
+        "⚙️ 实干家 (The Doer)",
+        f"平衡感很好，{len(df)} 个文件，注释率 {comment_ratio*100:.1f}%，{total_todos} 个待办事项。是团队的中流砥柱！",
+        "info"
+    )
 
 
 # ============================================================
@@ -215,6 +346,41 @@ if scan_button:
     if df is None or df.empty:
         st.warning("⚠️ 未找到任何文件")
         st.stop()
+        
+    # --------------------------------------------------------
+    # 🤖 仓库人格测试结果 (创新点：数据拟人化叙事)
+    # --------------------------------------------------------
+    personality, desc, color_type = determine_personality(df)
+    
+    # 在侧边栏醒目展示（使用大字体和边框）
+    st.sidebar.markdown("---")
+    st.sidebar.markdown("### 🧬 仓库人格测试")
+    
+    # 根据人格类型选择不同的提示框样式
+    if color_type == "success":
+        st.sidebar.success(f"**{personality}**\n\n{desc}")
+    elif color_type == "warning":
+        st.sidebar.warning(f"**{personality}**\n\n{desc}")
+    elif color_type == "error":
+        st.sidebar.error(f"**{personality}**\n\n{desc}")
+    else:
+        st.sidebar.info(f"**{personality}**\n\n{desc}")
+    
+    st.sidebar.markdown("---")
+    
+    # 在主界面顶部展示超大 Banner（最醒目的位置）
+    st.markdown(f"# 🧬 {personality}")
+    
+    if color_type == "success":
+        st.success(f"### {desc}", icon="✨")
+    elif color_type == "warning":
+        st.warning(f"### {desc}", icon="⚠️")
+    elif color_type == "error":
+        st.error(f"### {desc}", icon="🚨")
+    else:
+        st.info(f"### {desc}", icon="🤖")
+    
+    st.markdown("---")
 
     # 应用代码异味过滤器
     df_filtered = df.copy()
@@ -277,7 +443,7 @@ if scan_button:
     chart_col1, chart_col2 = st.columns([2, 1])
 
     with chart_col1:
-        st.markdown("### �️ 代码结构热力图")
+        st.markdown("### 🗺️ 代码结构热力图")
 
         # 过滤掉行数为 0 的文件（Treemap 需要正值）
         df_treemap = df_filtered[df_filtered["lines"] > 0].copy()
