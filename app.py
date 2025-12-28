@@ -1,234 +1,532 @@
 import os
+import re
 import pandas as pd
 import streamlit as st
+import plotly.express as px
 import tempfile
 import shutil
-import plotly.express as px
-import subprocess
+from git import Repo
+from radon.complexity import cc_visit
+from radon.raw import analyze
 
-# 尝试导入 GitPython
-try:
-    from git import Repo
-    GIT_PYTHON_AVAILABLE = True
-except ImportError:
-    GIT_PYTHON_AVAILABLE = False
+# ============================================================
+# 页面配置
+# ============================================================
+st.set_page_config(
+    page_title="CodeInsight - 代码仓库健康度分析",
+    page_icon="🔍",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
-st.set_page_config(page_title="Codebase Insight Pro", layout="wide", page_icon="🔍")
 
-# ==========================================
-# 核心工具函数
-# ==========================================
-
-def check_git_installed():
-    """检查系统是否安装了 Git"""
-    try:
-        subprocess.run(
-            ["git", "--version"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=True,
-        )
-        return True
-    except (FileNotFoundError, subprocess.CalledProcessError):
-        return False
-
-def is_binary_file(file_path):
-    """
-    通过读取文件头检测是否为二进制文件。
-    如果在前 1024 字节中发现 null 字节，通常认为是二进制文件。
-    """
-    try:
-        with open(file_path, "rb") as f:
-            chunk = f.read(1024)
-            return b"\x00" in chunk
-    except Exception:
-        return True  # 读取失败视为非文本
-
+# ============================================================
+# 核心扫描引擎
+# ============================================================
+@st.cache_data
 def analyze_codebase(directory):
-    """
-    遍历指定目录，收集代码库统计信息。
-    """
+    """扫描代码仓库，返回文件统计 DataFrame（含复杂度和代码异味）"""
     data = []
-    
-    # 定义需要跳过的目录
-    skip_dirs = {
-        ".git", "__pycache__", "venv", ".idea", "node_modules", 
-        ".pytest_cache", ".mypy_cache", "build", "dist", "target", 
-        "bin", "obj", ".vscode", ".github", "site-packages"
-    }
+
+    # 需要跳过的目录
+    skip_dirs = {".git", "__pycache__", "venv", ".idea", "node_modules", ".venv", "env"}
 
     for root, dirs, files in os.walk(directory):
-        # 修改 dirs 列表以跳过特定目录（必须原地修改）
+        # 原地修改 dirs 以跳过指定目录
         dirs[:] = [d for d in dirs if d not in skip_dirs]
 
         for file in files:
             file_path = os.path.join(root, file)
-            
-            # 获取基本信息
+
             try:
+                # 文件统计
                 size_kb = os.path.getsize(file_path) / 1024
+                filename = file
+                extension = os.path.splitext(file)[1] or "(无扩展名)"
+
+                # 初始化统计变量
+                lines = 0
+                complexity = 0
+                todo_count = 0
+                fixme_count = 0
+                hack_count = 0
+                content = ""
+
+                # 读取文件内容（用于多项分析）
+                try:
+                    with open(file_path, "r", encoding="utf-8") as f:
+                        content = f.read()
+                        lines = len(content.splitlines())
+                except UnicodeDecodeError:
+                    lines = 0
+                except Exception:
+                    lines = 0
+
+                # 圈复杂度分析（仅 Python 文件）
+                if extension == ".py" and content:
+                    try:
+                        complexities = cc_visit(content)
+                        if complexities:
+                            # 计算平均圈复杂度
+                            complexity = round(
+                                sum(c.complexity for c in complexities)
+                                / len(complexities),
+                                2,
+                            )
+                    except SyntaxError:
+                        complexity = 0
+                    except Exception:
+                        complexity = 0
+
+                # 代码异味扫描（所有文本文件）
+                if content:
+                    todo_count = len(re.findall(r"\bTODO\b", content, re.IGNORECASE))
+                    fixme_count = len(re.findall(r"\bFIXME\b", content, re.IGNORECASE))
+                    hack_count = len(re.findall(r"\bHACK\b", content, re.IGNORECASE))
+
+                data.append(
+                    {
+                        "filename": filename,
+                        "extension": extension,
+                        "size_kb": round(size_kb, 2),
+                        "path": file_path,
+                        "lines": lines,
+                        "complexity": complexity,
+                        "todo": todo_count,
+                        "fixme": fixme_count,
+                        "hack": hack_count,
+                    }
+                )
+
             except OSError:
                 continue
 
-            name = file
-            extension = os.path.splitext(file)[1].lower()
-            
-            lines = 0
-            # 只有非二进制文件才尝试计算行数
-            if not is_binary_file(file_path):
-                # 尝试不同的编码
-                encodings = ['utf-8', 'latin-1', 'gbk']
-                for enc in encodings:
-                    try:
-                        with open(file_path, "r", encoding=enc) as f:
-                            lines = sum(1 for _ in f)
-                        break  # 成功读取则跳出循环
-                    except (UnicodeDecodeError, LookupError):
-                        continue
-            
-            data.append({
-                "文件名": name,
-                "扩展名": extension,
-                "文件大小KB": round(size_kb, 2),
-                "代码行数": lines,
-                "完整路径": file_path
-            })
-
     return pd.DataFrame(data)
 
-@st.cache_data(show_spinner=False, ttl=3600)
-def process_github_repo(github_url):
-    """
-    专门用于处理 GitHub 仓库的缓存函数。
-    包含：克隆 -> 分析 -> 清理 -> 返回数据
-    """
+
+def clone_and_analyze(github_url):
+    """克隆 GitHub 仓库到临时目录并分析"""
     temp_dir = None
     try:
         # 创建临时目录
         temp_dir = tempfile.mkdtemp(prefix="codeinsight_")
-        
+
         # 克隆仓库
-        Repo.clone_from(github_url, temp_dir, depth=1)
-        
-        # 分析代码
-        df = analyze_codebase(directory=temp_dir)
-        
-        # 返回数据（不返回 DataFrame 对象本身，避免 Streamlit 哈希问题，虽然 DataFrame 支持）
-        # 这里直接返回 DataFrame 是安全的
-        return df, None
+        Repo.clone_from(
+            github_url, temp_dir, depth=1
+        )  # depth=1 只克隆最新提交，节省时间
+
+        # 分析代码仓库
+        df = analyze_codebase(temp_dir)
+
+        return df, None  # 返回 DataFrame 和 None (无错误)
+
     except Exception as e:
-        return None, str(e)
+        error_msg = f"克隆失败: {str(e)}"
+        return None, error_msg
+
     finally:
         # 清理临时目录
         if temp_dir and os.path.exists(temp_dir):
             try:
-                shutil.rmtree(temp_dir, ignore_errors=True)
+                shutil.rmtree(temp_dir)
             except Exception:
-                pass
+                pass  # 忽略清理错误
 
-# ==========================================
-# 主界面逻辑
-# ==========================================
 
-def main():
-    st.title("🔍 Codebase Insight Pro")
-    st.markdown("### 全能代码库分析与可视化工具")
+# ============================================================
+# 侧边栏
+# ============================================================
+st.sidebar.title("🔍 CodeInsight")
+st.sidebar.markdown("---")
 
-    # 环境检查
-    if not GIT_PYTHON_AVAILABLE:
-        st.error("❌ 未检测到 GitPython 库。请在 `requirements.txt` 中添加 `GitPython` 并重新部署。")
-        st.stop()
-    
-    if not check_git_installed():
-        st.warning("⚠️ 系统未检测到 Git 可执行文件。GitHub 仓库克隆功能将不可用。请确保服务器安装了 Git。")
+# 选择分析模式
+analysis_mode = st.sidebar.radio(
+    "📌 分析模式", ["🌐 GitHub 仓库", "📁 本地文件夹"], help="选择要分析的代码来源"
+)
 
-    # 侧边栏配置
-    st.sidebar.header("配置面板")
-    mode = st.sidebar.radio("选择分析模式", ["📂 本地目录", "🐙 GitHub 仓库"])
+if analysis_mode == "🌐 GitHub 仓库":
+    github_url = st.sidebar.text_input(
+        "🔗 GitHub 仓库链接",
+        value="https://github.com/streamlit/streamlit",
+        help="输入 GitHub 仓库的完整 URL",
+        placeholder="https://github.com/user/repo",
+    )
+    input_value = github_url
+else:
+    directory_path = st.sidebar.text_input(
+        "📁 项目根目录路径", value=".", help="输入要扫描的文件夹路径,默认为当前目录"
+    )
+    input_value = directory_path
 
+scan_button = st.sidebar.button("🚀 开始体检", type="primary", use_container_width=True)
+
+# 代码异味过滤器（仅在扫描后显示）
+st.sidebar.markdown("---")
+show_debt_filter = st.sidebar.checkbox(
+    "🚨 只显示包含技术债务的文件", value=False, help="过滤包含 TODO/FIXME/HACK 的文件"
+)
+
+st.sidebar.markdown("---")
+st.sidebar.markdown(
+    """
+### 使用说明
+1. 选择分析模式（GitHub/本地）
+2. 输入仓库链接或文件夹路径
+3. 点击"开始体检"按钮
+4. 查看代码健康度分析报告
+
+### 💡 推荐仓库
+- `streamlit/streamlit`
+- `pallets/flask`
+- `psf/requests`
+"""
+)
+
+# ============================================================
+# 主界面
+# ============================================================
+st.title("📊 代码仓库健康度分析")
+
+if scan_button:
     df = None
-    error_message = None
 
-    if mode == "📂 本地目录":
-        directory = st.sidebar.text_input("输入本地文件夹路径", value=".")
-        if st.sidebar.button("开始分析"):
-            if os.path.isdir(directory):
-                with st.spinner(f"正在分析目录: {directory}..."):
-                    df = analyze_codebase(directory)
-            else:
-                st.error("❌ 无效的目录路径")
+    if analysis_mode == "🌐 GitHub 仓库":
+        # 验证 URL
+        if not github_url or not github_url.startswith("http"):
+            st.error("❌ 请输入有效的 GitHub 仓库链接")
+            st.stop()
 
-    elif mode == "🐙 GitHub 仓库":
-        github_url = st.sidebar.text_input("输入 GitHub 仓库 URL")
-        if st.sidebar.button("克隆并分析"):
-            if github_url:
-                if not check_git_installed():
-                    st.error("❌ 无法克隆：未安装 Git")
-                else:
-                    with st.spinner("正在克隆并分析仓库（这可能需要一点时间）..."):
-                        df, error_message = process_github_repo(github_url)
-                        if error_message:
-                            st.error(f"❌ 发生错误: {error_message}")
-            else:
-                st.warning("请输入有效的 GitHub URL")
+        # 克隆并分析 GitHub 仓库
+        with st.spinner("🌐 正在克隆仓库，请稍候..."):
+            df, error = clone_and_analyze(github_url)
 
-    # 结果展示
-    if df is not None and not df.empty:
-        st.success(f"✅ 分析完成！共找到 {len(df)} 个文件。")
+        if error:
+            st.error(f"❌ {error}")
+            st.info("💡 请确保：\n- URL 格式正确\n- 仓库是公开的\n- 网络连接正常")
+            st.stop()
 
-        # 1. 概览指标
-        st.markdown("---")
-        c1, c2, c3 = st.columns(3)
-        total_lines = df["代码行数"].sum()
-        total_size = df["文件大小KB"].sum()
-        top_lang = df["扩展名"].mode()[0] if not df["扩展名"].empty else "N/A"
+    else:  # 本地文件夹模式
+        # 验证路径
+        if not os.path.isdir(directory_path):
+            st.error("❌ 路径无效，请检查输入")
+            st.stop()
 
-        c1.metric("总代码行数", f"{total_lines:,}")
-        c2.metric("总大小 (KB)", f"{total_size:,.2f}")
-        c3.metric("主要语言类型", top_lang)
+        # 扫描代码仓库
+        with st.spinner("📁 正在扫描代码仓库..."):
+            df = analyze_codebase(directory_path)
 
-        # 2. 数据表格
-        st.markdown("### 📄 文件详细列表")
-        st.dataframe(df, use_container_width=True)
+    # 检查结果
+    if df is None or df.empty:
+        st.warning("⚠️ 未找到任何文件")
+        st.stop()
 
-        # 3. 可视化图表
-        st.markdown("---")
-        st.subheader("📊 代码库可视化")
-        
-        tab1, tab2, tab3 = st.tabs(["语言分布 (饼图)", "文件大小 (树状图)", "代码行数 vs 大小 (散点图)"])
+    # 应用代码异味过滤器
+    df_filtered = df.copy()
+    if show_debt_filter:
+        df_filtered = df_filtered[
+            (df_filtered["todo"] > 0)
+            | (df_filtered["fixme"] > 0)
+            | (df_filtered["hack"] > 0)
+        ]
+        if df_filtered.empty:
+            st.info("✨ 恭喜！没有发现技术债务标签")
+            st.stop()
 
-        with tab1:
-            # 按扩展名分组
-            lang_stats = df.groupby("扩展名")["代码行数"].sum().reset_index()
-            fig_pie = px.pie(lang_stats, values="代码行数", names="扩展名", title="按代码行数分布的语言占比")
-            st.plotly_chart(fig_pie, use_container_width=True)
+    st.success(
+        f"✅ 扫描完成！共发现 {len(df)} 个文件"
+        + (f"，其中 {len(df_filtered)} 个包含技术债务" if show_debt_filter else "")
+    )
 
-        with tab2:
-            # 树状图需要非空路径
-            if "完整路径" in df.columns:
-                # 简化路径显示
-                df["显示路径"] = df["完整路径"].apply(lambda p: os.path.basename(p))
-                fig_tree = px.treemap(
-                    df, 
-                    path=[px.Constant("Project"), "扩展名", "文件名"], 
-                    values="文件大小KB",
-                    title="文件大小层级分布 (Treemap)"
+    # --------------------------------------------------------
+    # 顶部 KPI 指标
+    # --------------------------------------------------------
+    st.markdown("### 📈 核心指标")
+
+    col1, col2, col3, col4, col5 = st.columns(5)
+
+    with col1:
+        total_lines = df["lines"].sum()
+        st.metric("📝 总代码行数", f"{total_lines:,}")
+
+    with col2:
+        total_files = len(df)
+        st.metric("📄 文件总数", f"{total_files:,}")
+
+    with col3:
+        total_size_mb = df["size_kb"].sum() / 1024
+        st.metric("💾 总大小", f"{total_size_mb:.2f} MB")
+
+    with col4:
+        # 主要编程语言（行数最多的扩展名）
+        if not df[df["lines"] > 0].empty:
+            main_lang = df.groupby("extension")["lines"].sum().idxmax()
+            st.metric("🏆 主要语言", main_lang)
+        else:
+            st.metric("🏆 主要语言", "N/A")
+
+    with col5:
+        # 平均复杂度（仅 Python 文件）
+        py_files = df[df["extension"] == ".py"]
+        if not py_files.empty and py_files["complexity"].sum() > 0:
+            avg_complexity = py_files["complexity"].mean()
+            st.metric("🧠 平均复杂度", f"{avg_complexity:.2f}")
+        else:
+            st.metric("🧠 平均复杂度", "N/A")
+
+    st.markdown("---")
+
+    # --------------------------------------------------------
+    # 可视化图表
+    # --------------------------------------------------------
+    chart_col1, chart_col2 = st.columns([2, 1])
+
+    with chart_col1:
+        st.markdown("### �️ 代码结构热力图")
+
+        # 过滤掉行数为 0 的文件（Treemap 需要正值）
+        df_treemap = df_filtered[df_filtered["lines"] > 0].copy()
+
+        if not df_treemap.empty:
+            # 使用复杂度作为颜色（如果有Python文件）
+            if df_treemap["complexity"].sum() > 0:
+                fig_treemap = px.treemap(
+                    df_treemap,
+                    path=["extension", "filename"],
+                    values="lines",
+                    color="complexity",
+                    color_continuous_scale="RdBu_r",  # 红蓝反转：蓝色=低复杂度，红色=高复杂度
+                    title="文件结构（方块大小=代码行数，颜色=复杂度）",
+                    hover_data={"complexity": ":.2f", "lines": True},
                 )
-                st.plotly_chart(fig_tree, use_container_width=True)
+            else:
+                fig_treemap = px.treemap(
+                    df_treemap,
+                    path=["extension", "filename"],
+                    values="lines",
+                    color="lines",
+                    color_continuous_scale="Blues",
+                    title="文件结构（方块大小=代码行数）",
+                )
+            fig_treemap.update_layout(height=500)
+            st.plotly_chart(fig_treemap, use_container_width=True)
+        else:
+            st.info("没有包含代码的文件可供展示")
 
-        with tab3:
-            fig_scatter = px.scatter(
-                df, 
-                x="代码行数", 
-                y="文件大小KB", 
-                color="扩展名", 
-                hover_data=["文件名"],
-                title="代码行数与文件大小的关系"
+    with chart_col2:
+        st.markdown("### 🥧 语言分布")
+
+        # 按扩展名统计行数
+        lang_stats = df_filtered.groupby("extension")["lines"].sum().reset_index()
+        lang_stats = lang_stats[lang_stats["lines"] > 0]
+
+        if not lang_stats.empty:
+            fig_pie = px.pie(
+                lang_stats,
+                names="extension",
+                values="lines",
+                title="代码行数占比",
+                hole=0.4,
             )
-            st.plotly_chart(fig_scatter, use_container_width=True)
+            fig_pie.update_layout(height=500)
+            st.plotly_chart(fig_pie, use_container_width=True)
+        else:
+            st.info("没有可统计的语言分布")
 
-    elif df is not None and df.empty:
-        st.warning("⚠️ 该目录下没有找到符合条件的文件。")
+    # --------------------------------------------------------
+    # 复杂度散点图（"屎山"定位器）
+    # --------------------------------------------------------
+    st.markdown("---")
+    st.markdown('### 🎯 代码复杂度分析（"屎山"定位器）')
 
-if __name__ == "__main__":
-    main()
+    df_complexity = df_filtered[
+        (df_filtered["lines"] > 0) & (df_filtered["complexity"] > 0)
+    ].copy()
+
+    if not df_complexity.empty:
+        fig_scatter = px.scatter(
+            df_complexity,
+            x="lines",
+            y="complexity",
+            color="extension",
+            size="size_kb",
+            hover_name="filename",
+            hover_data={
+                "lines": True,
+                "complexity": ":.2f",
+                "size_kb": ":.2f",
+                "extension": True,
+            },
+            title="代码行数 vs 复杂度（气泡大小=文件大小）",
+            labels={
+                "lines": "代码行数",
+                "complexity": "圈复杂度",
+                "extension": "文件类型",
+            },
+            color_discrete_sequence=px.colors.qualitative.Set2,
+        )
+
+        # 添加警戒线
+        if df_complexity["complexity"].max() > 10:
+            fig_scatter.add_hline(
+                y=10,
+                line_dash="dash",
+                line_color="orange",
+                annotation_text="复杂度警戒线 (10)",
+                annotation_position="right",
+            )
+
+        fig_scatter.update_layout(height=500)
+        st.plotly_chart(fig_scatter, use_container_width=True)
+
+        # 高复杂度文件警告
+        high_complexity = df_complexity[df_complexity["complexity"] > 10].sort_values(
+            "complexity", ascending=False
+        )
+        if not high_complexity.empty:
+            st.warning(f"⚠️ 发现 {len(high_complexity)} 个高复杂度文件（复杂度 > 10）")
+            with st.expander("查看高复杂度文件列表", expanded=False):
+                st.dataframe(
+                    high_complexity[["filename", "lines", "complexity", "extension"]],
+                    column_config={
+                        "filename": "文件名",
+                        "lines": st.column_config.NumberColumn("代码行数", format="%d"),
+                        "complexity": st.column_config.NumberColumn(
+                            "复杂度", format="%.2f"
+                        ),
+                        "extension": "类型",
+                    },
+                    hide_index=True,
+                    use_container_width=True,
+                )
+    else:
+        st.info("💡 没有检测到 Python 文件的复杂度数据")
+
+    st.markdown("---")
+
+    # --------------------------------------------------------
+    # 技术债务扫描结果
+    # --------------------------------------------------------
+    total_debt = df["todo"].sum() + df["fixme"].sum() + df["hack"].sum()
+
+    if total_debt > 0:
+        st.markdown("### 🚨 技术债务扫描")
+
+        debt_col1, debt_col2, debt_col3 = st.columns(3)
+        with debt_col1:
+            st.metric("📌 TODO 标签", f"{df['todo'].sum()}")
+        with debt_col2:
+            st.metric("🔧 FIXME 标签", f"{df['fixme'].sum()}")
+        with debt_col3:
+            st.metric("⚠️ HACK 标签", f"{df['hack'].sum()}")
+
+        # 待办事项列表
+        debt_files = df[(df["todo"] > 0) | (df["fixme"] > 0) | (df["hack"] > 0)].copy()
+        debt_files["total_debt"] = (
+            debt_files["todo"] + debt_files["fixme"] + debt_files["hack"]
+        )
+        debt_files = debt_files.sort_values("total_debt", ascending=False)
+
+        with st.expander(
+            f"📋 待办事项列表（{len(debt_files)} 个文件包含技术债务）", expanded=True
+        ):
+            st.dataframe(
+                debt_files[
+                    ["filename", "extension", "todo", "fixme", "hack", "total_debt"]
+                ],
+                column_config={
+                    "filename": "文件名",
+                    "extension": "类型",
+                    "todo": st.column_config.NumberColumn("TODO", format="%d"),
+                    "fixme": st.column_config.NumberColumn("FIXME", format="%d"),
+                    "hack": st.column_config.NumberColumn("HACK", format="%d"),
+                    "total_debt": st.column_config.NumberColumn("总计", format="%d"),
+                },
+                hide_index=True,
+                use_container_width=True,
+            )
+
+    st.markdown("---")
+
+    # --------------------------------------------------------
+    # 文件详情表格
+    # --------------------------------------------------------
+    st.markdown("### 📋 文件详情")
+
+    # 排序选项
+    sort_col1, sort_col2 = st.columns([1, 3])
+    with sort_col1:
+        sort_by = st.selectbox(
+            "排序依据", ["lines", "complexity", "size_kb", "filename"]
+        )
+
+    df_display = df_filtered.sort_values(sort_by, ascending=False)
+    st.dataframe(
+        df_display,
+        column_config={
+            "filename": "文件名",
+            "extension": "扩展名",
+            "size_kb": st.column_config.NumberColumn("大小 (KB)", format="%.2f"),
+            "path": "完整路径",
+            "lines": st.column_config.NumberColumn("代码行数", format="%d"),
+            "complexity": st.column_config.NumberColumn("复杂度", format="%.2f"),
+            "todo": st.column_config.NumberColumn("TODO", format="%d"),
+            "fixme": st.column_config.NumberColumn("FIXME", format="%d"),
+            "hack": st.column_config.NumberColumn("HACK", format="%d"),
+        },
+        use_container_width=True,
+        height=400,
+    )
+
+    # --------------------------------------------------------
+    # Top 10 巨型文件
+    # --------------------------------------------------------
+    st.markdown("### 🔥 Top 10 巨型文件")
+    top_files = df_filtered.nlargest(10, "lines")[
+        ["filename", "extension", "lines", "complexity", "size_kb"]
+    ]
+    st.dataframe(
+        top_files,
+        column_config={
+            "filename": "文件名",
+            "extension": "扩展名",
+            "lines": st.column_config.NumberColumn("代码行数", format="%d"),
+            "complexity": st.column_config.NumberColumn("复杂度", format="%.2f"),
+            "size_kb": st.column_config.NumberColumn("大小 (KB)", format="%.2f"),
+        },
+        use_container_width=True,
+        hide_index=True,
+    )
+
+else:
+    # 欢迎界面
+    st.markdown(
+        """
+    ## 👋 欢迎使用 CodeInsight
+    
+    CodeInsight 是一款代码仓库健康度分析工具，支持分析 **GitHub 公开仓库**和**本地项目**：
+    
+    - 🌐 **GitHub 仓库分析** - 输入任何公开仓库链接即可分析
+    - 📊 **可视化代码分布** - 通过热力图直观展示文件结构
+    - 📈 **核心指标统计** - 代码行数、文件数、项目大小一目了然
+    - 🥧 **语言分布分析** - 了解项目使用的编程语言占比
+    - 🔥 **巨型文件定位** - 快速发现需要重构的大文件
+    
+    ---
+    
+    👈 **在左侧选择分析模式，输入链接/路径，点击"开始体检"按钮开始分析**
+    
+    ### 🎯 快速开始
+    
+    试试分析这些热门开源项目：
+    - [Streamlit](https://github.com/streamlit/streamlit) - 数据应用框架
+    - [Flask](https://github.com/pallets/flask) - Python Web 框架
+    - [Requests](https://github.com/psf/requests) - HTTP 库
+    """
+    )
+
+# ============================================================
+# 页脚
+# ============================================================
+st.sidebar.markdown("---")
+st.sidebar.markdown("Made with ❤️ by CodeInsight")
