@@ -7,7 +7,6 @@ import tempfile
 import shutil
 from git import Repo
 from radon.complexity import cc_visit
-from radon.raw import analyze
 
 # ============================================================
 # 页面配置
@@ -67,12 +66,8 @@ def analyze_codebase(directory):
                     try:
                         complexities = cc_visit(content)
                         if complexities:
-                            # 计算平均圈复杂度
-                            complexity = round(
-                                sum(c.complexity for c in complexities)
-                                / len(complexities),
-                                2,
-                            )
+                            # 计算总圈复杂度（更能反映文件整体复杂度）
+                            complexity = sum(c.complexity for c in complexities)
                     except SyntaxError:
                         complexity = 0
                     except Exception:
