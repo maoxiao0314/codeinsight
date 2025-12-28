@@ -1,6 +1,11 @@
 # CodeInsight - 代码仓库健康度分析
 
 [![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://streamlit.io)
+[![GitHub](https://img.shields.io/badge/GitHub-CodeInsight-blue?logo=github)](https://github.com)
+[![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)](https://www.python.org)
+[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
+> 🔍 一款优雅的代码仓库健康度分析工具，支持 GitHub 仓库和本地项目分析
 
 CodeInsight 是一个基于 Streamlit 的 Python 应用，用于分析代码仓库的健康度。它可以扫描本地文件夹或 GitHub 仓库，并提供关于代码行数、文件大小、语言分布等关键指标的可视化报告。
 
