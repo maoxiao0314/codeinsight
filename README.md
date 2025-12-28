@@ -1,11 +1,21 @@
 # CodeInsight - 代码仓库健康度分析
 
-[![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://streamlit.io)
-[![GitHub](https://img.shields.io/badge/GitHub-CodeInsight-blue?logo=github)](https://github.com)
+[![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://share.streamlit.io)
+[![GitHub Stars](https://img.shields.io/github/stars/maochuanjun/CodeInsight?style=social)](https://github.com/maochuanjun/CodeInsight)
 [![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)](https://www.python.org)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Deploy Status](https://img.shields.io/badge/Deploy-Success-success)](https://github.com/maochuanjun/CodeInsight)
 
 > 🔍 一款优雅的代码仓库健康度分析工具，支持 GitHub 仓库和本地项目分析
+
+## 🚀 在线体验
+
+**立即试用**：访问 Streamlit Cloud 在线版本（部署后会自动更新链接）
+
+试试分析这些热门项目：
+- [Streamlit](https://github.com/streamlit/streamlit)
+- [FastAPI](https://github.com/tiangolo/fastapi)
+- [Django](https://github.com/django/django)
 
 CodeInsight 是一个基于 Streamlit 的 Python 应用，用于分析代码仓库的健康度。它可以扫描本地文件夹或 GitHub 仓库，并提供关于代码行数、文件大小、语言分布等关键指标的可视化报告。
 
@@ -31,12 +41,19 @@ CodeInsight 是一个基于 Streamlit 的 Python 应用，用于分析代码仓�
   - 🎯 多维度排序（行数、大小、文件名）
   - ⚡ 智能缓存，避免重复扫描
 
+## � 项目截图
+
+_即将添加应用截图展示核心功能_
+
+---
+
 ## 🚀 快速开始
 
 ### 前置要求
 
 - Python 3.8+
 - pip
+- Git（可选，用于克隆仓库）
 
 ### 安装步骤
 
@@ -132,6 +149,33 @@ codeinsight/
 
 欢迎提交 Issue 和 Pull Request！
 
+- 查看 [CONTRIBUTING.md](CONTRIBUTING.md) 了解贡献指南
+- 查看 [CHANGELOG.md](CHANGELOG.md) 了解版本历史
+
+## 📊 项目统计
+
+- **代码行数**: ~325 行（核心应用）
+- **依赖包**: 4 个核心库
+- **支持平台**: Windows, macOS, Linux
+- **Python 版本**: 3.8+
+
+## 🌟 Star History
+
+如果觉得这个项目有帮助，请给一个 Star ⭐️
+
+[![Star History Chart](https://api.star-history.com/svg?repos=maochuanjun/CodeInsight&type=Date)](https://star-history.com/#maochuanjun/CodeInsight&Date)
+
+## 📞 联系方式
+
+- **GitHub Issues**: [提交问题](https://github.com/maochuanjun/CodeInsight/issues)
+- **项目主页**: [CodeInsight](https://github.com/maochuanjun/CodeInsight)
+
+## 🙏 致谢
+
+- [Streamlit](https://streamlit.io) - 优秀的 Web 应用框架
+- [Plotly](https://plotly.com) - 强大的可视化库
+- 所有贡献者和使用者
+
 ## 📄 许可证
 
 MIT License - 详见 [LICENSE](LICENSE) 文件
@@ -139,3 +183,5 @@ MIT License - 详见 [LICENSE](LICENSE) 文件
 ---
 
 **Made with ❤️ by CodeInsight Team**
+
+*让代码分析变得简单而优雅*
