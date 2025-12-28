@@ -8,6 +8,10 @@ import shutil
 from git import Repo
 from radon.complexity import cc_visit
 
+__version__ = "1.1.0"
+__author__ = "maochuanjun"
+
+
 # ============================================================
 # 页面配置
 # ============================================================
@@ -120,31 +124,31 @@ def analyze_codebase(directory):
 def analyze_file_churn(repo, max_commits=100):
     """
     分析文件修改热度 (File Churn Analysis)
-    
+
     通过遍历 Git 提交历史，统计每个文件的修改次数。
     高频修改的文件往往是：
     1. 核心业务逻辑（重要性高）
     2. Bug 热点（不稳定性高）
     3. 频繁变更需求的模块
-    
+
     Args:
         repo: GitPython Repo 对象
         max_commits: 分析的最大提交数（默认 100）
-    
+
     Returns:
         dict: {文件路径: 修改次数}
     """
     churn_data = {}
-    
+
     try:
         # 遍历最近的 max_commits 次提交
         commit_count = 0
         for commit in repo.iter_commits():
             if commit_count >= max_commits:
                 break
-            
+
             commit_count += 1
-            
+
             # 对于每个提交，统计修改的文件
             try:
                 # 获取父提交（用于 diff）
@@ -152,28 +156,28 @@ def analyze_file_churn(repo, max_commits=100):
                     parent = commit.parents[0]
                     # 计算 diff
                     diffs = parent.diff(commit)
-                    
+
                     for diff in diffs:
                         # a_path 是旧文件路径，b_path 是新文件路径
                         # 优先使用 b_path（新路径），如果不存在则使用 a_path
                         file_path = diff.b_path if diff.b_path else diff.a_path
-                        
+
                         if file_path:
                             churn_data[file_path] = churn_data.get(file_path, 0) + 1
                 else:
                     # 首次提交，统计所有新增文件
                     for item in commit.tree.traverse():
-                        if item.type == 'blob':  # 只统计文件，不统计目录
+                        if item.type == "blob":  # 只统计文件，不统计目录
                             churn_data[item.path] = churn_data.get(item.path, 0) + 1
-            
+
             except Exception:
                 # 某些提交可能无法解析，跳过
                 continue
-    
+
     except Exception:
         # 如果整个过程失败，返回空字典
         pass
-    
+
     return churn_data
 
 
@@ -190,33 +194,33 @@ def clone_and_analyze(github_url):
 
         # 1. 分析代码仓库（静态分析）
         df = analyze_codebase(temp_dir)
-        
+
         # 2. 分析文件修改热度（时间维度分析）
         churn_data = analyze_file_churn(repo, max_commits=100)
-        
+
         # 3. 将修改热度合并到 DataFrame
         if churn_data:
             # 为 DataFrame 添加 churn_count 列
-            df['churn_count'] = 0  # 默认为 0
-            
+            df["churn_count"] = 0  # 默认为 0
+
             # 遍历 DataFrame，匹配文件路径
             for idx, row in df.iterrows():
-                file_path = row['path']
+                file_path = row["path"]
                 # 将绝对路径转换为相对路径（相对于 temp_dir）
                 try:
                     rel_path = os.path.relpath(file_path, temp_dir)
                     # 统一路径分隔符（Git 使用 /）
-                    rel_path = rel_path.replace(os.sep, '/')
-                    
+                    rel_path = rel_path.replace(os.sep, "/")
+
                     # 查找匹配的修改次数
                     if rel_path in churn_data:
-                        df.at[idx, 'churn_count'] = churn_data[rel_path]
+                        df.at[idx, "churn_count"] = churn_data[rel_path]
                 except ValueError:
                     # 路径转换失败，保持默认值 0
                     pass
         else:
             # 如果没有获取到 churn 数据，添加空列
-            df['churn_count'] = 0
+            df["churn_count"] = 0
 
         return df, None  # 返回 DataFrame 和 None (无错误)
 
@@ -427,10 +431,10 @@ if scan_button:
         # 扫描代码仓库
         with st.spinner("📁 正在扫描代码仓库..."):
             df = analyze_codebase(directory_path)
-        
+
         # 本地文件夹没有 Git 历史分析，添加空的 churn_count 列
-        if 'churn_count' not in df.columns:
-            df['churn_count'] = 0
+        if "churn_count" not in df.columns:
+            df["churn_count"] = 0
 
     # 检查结果
     if df is None or df.empty:
@@ -595,11 +599,25 @@ if scan_button:
     ].copy()
 
     if not df_complexity.empty:
+        # 为高复杂度文件添加颜色标记
+        df_complexity['complexity_level'] = df_complexity['complexity'].apply(
+            lambda x: '🔥 极高风险 (>50)' if x > 50 
+            else '⚠️ 高复杂度 (>10)' if x > 10 
+            else '✅ 正常'
+        )
+        
+        # 定义颜色映射
+        color_map = {
+            '🔥 极高风险 (>50)': '#FF0000',  # 鲜红色
+            '⚠️ 高复杂度 (>10)': '#FF8C00',   # 橙色
+            '✅ 正常': '#4CAF50'              # 绿色
+        }
+        
         fig_scatter = px.scatter(
             df_complexity,
             x="lines",
             y="complexity",
-            color="extension",
+            color="complexity_level",
             size="size_kb",
             hover_name="filename",
             hover_data={
@@ -607,23 +625,34 @@ if scan_button:
                 "complexity": ":.2f",
                 "size_kb": ":.2f",
                 "extension": True,
+                "complexity_level": False,  # 不在 hover 中重复显示
             },
-            title="代码行数 vs 复杂度（气泡大小=文件大小）",
+            title="代码行数 vs 复杂度（气泡大小=文件大小，颜色=风险等级）",
             labels={
                 "lines": "代码行数",
                 "complexity": "圈复杂度",
-                "extension": "文件类型",
+                "complexity_level": "风险等级",
             },
-            color_discrete_sequence=px.colors.qualitative.Set2,
+            color_discrete_map=color_map,
+            category_orders={"complexity_level": ['✅ 正常', '⚠️ 高复杂度 (>10)', '🔥 极高风险 (>50)']},
         )
 
         # 添加警戒线
-        if df_complexity["complexity"].max() > 10:
+        fig_scatter.add_hline(
+            y=10,
+            line_dash="dash",
+            line_color="orange",
+            annotation_text="高复杂度警戒线 (10)",
+            annotation_position="right",
+        )
+        
+        # 添加极高风险警戒线
+        if df_complexity["complexity"].max() > 50:
             fig_scatter.add_hline(
-                y=10,
+                y=50,
                 line_dash="dash",
-                line_color="orange",
-                annotation_text="复杂度警戒线 (10)",
+                line_color="red",
+                annotation_text="极高风险线 (50)",
                 annotation_position="right",
             )
 
@@ -631,11 +660,32 @@ if scan_button:
         st.plotly_chart(fig_scatter, use_container_width=True)
 
         # 高复杂度文件警告
-        high_complexity = df_complexity[df_complexity["complexity"] > 10].sort_values(
+        extreme_complexity = df_complexity[df_complexity["complexity"] > 50].sort_values(
             "complexity", ascending=False
         )
+        high_complexity = df_complexity[
+            (df_complexity["complexity"] > 10) & (df_complexity["complexity"] <= 50)
+        ].sort_values("complexity", ascending=False)
+        
+        if not extreme_complexity.empty:
+            st.error(f"🚨 发现 {len(extreme_complexity)} 个极高风险文件（复杂度 > 50）！急需重构！")
+            with st.expander("查看极高风险文件列表", expanded=True):
+                st.dataframe(
+                    extreme_complexity[["filename", "lines", "complexity", "extension"]],
+                    column_config={
+                        "filename": "文件名",
+                        "lines": st.column_config.NumberColumn("代码行数", format="%d"),
+                        "complexity": st.column_config.NumberColumn(
+                            "复杂度", format="%.2f"
+                        ),
+                        "extension": "类型",
+                    },
+                    hide_index=True,
+                    use_container_width=True,
+                )
+        
         if not high_complexity.empty:
-            st.warning(f"⚠️ 发现 {len(high_complexity)} 个高复杂度文件（复杂度 > 10）")
+            st.warning(f"⚠️ 发现 {len(high_complexity)} 个高复杂度文件（复杂度 10-50）")
             with st.expander("查看高复杂度文件列表", expanded=False):
                 st.dataframe(
                     high_complexity[["filename", "lines", "complexity", "extension"]],
@@ -650,6 +700,9 @@ if scan_button:
                     hide_index=True,
                     use_container_width=True,
                 )
+        
+        if extreme_complexity.empty and high_complexity.empty:
+            st.success("✨ 太棒了！所有文件的复杂度都在健康范围内（≤10）")
     else:
         st.info("💡 没有检测到 Python 文件的复杂度数据")
 
@@ -657,74 +710,85 @@ if scan_button:
     # 文件修改热点地图（时间维度分析）
     # --------------------------------------------------------
     # 仅在分析 GitHub 仓库时显示（本地文件夹可能没有 Git 历史）
-    if 'churn_count' in df.columns and df['churn_count'].sum() > 0:
+    if "churn_count" in df.columns and df["churn_count"].sum() > 0:
         st.markdown("---")
-        st.markdown('### 🔥 文件修改热点地图（Most Unstable Files）')
-        st.caption("💡 高频修改的文件往往是：① 核心业务逻辑（重要性高） ② Bug 热点（不稳定性高） ③ 频繁变更需求的模块")
-        
+        st.markdown("### 🔥 文件修改热点地图（Most Unstable Files）")
+        st.caption(
+            "💡 高频修改的文件往往是：① 核心业务逻辑（重要性高） ② Bug 热点（不稳定性高） ③ 频繁变更需求的模块"
+        )
+
         # 获取修改次数最多的前 10 个文件
-        top_churn = df_filtered[df_filtered['churn_count'] > 0].nlargest(10, 'churn_count').copy()
-        
+        top_churn = (
+            df_filtered[df_filtered["churn_count"] > 0]
+            .nlargest(10, "churn_count")
+            .copy()
+        )
+
         if not top_churn.empty:
             # 创建柱状图
             fig_churn = px.bar(
                 top_churn,
-                x='churn_count',
-                y='filename',
-                orientation='h',
-                color='churn_count',
-                color_continuous_scale='Reds',
-                title=f'Top 10 最不稳定的文件（基于最近 100 次提交）',
-                labels={
-                    'churn_count': '修改次数',
-                    'filename': '文件名'
-                },
+                x="churn_count",
+                y="filename",
+                orientation="h",
+                color="churn_count",
+                color_continuous_scale="Reds",
+                title=f"Top 10 最不稳定的文件（基于最近 100 次提交）",
+                labels={"churn_count": "修改次数", "filename": "文件名"},
                 hover_data={
-                    'filename': True,
-                    'extension': True,
-                    'lines': True,
-                    'churn_count': True
-                }
+                    "filename": True,
+                    "extension": True,
+                    "lines": True,
+                    "churn_count": True,
+                },
             )
-            
+
             fig_churn.update_layout(
                 height=500,
-                yaxis={'categoryorder': 'total ascending'},  # 按修改次数排序
-                showlegend=False
+                yaxis={"categoryorder": "total ascending"},  # 按修改次数排序
+                showlegend=False,
             )
-            
+
             st.plotly_chart(fig_churn, use_container_width=True)
-            
+
             # 显示详细统计
             churn_col1, churn_col2, churn_col3 = st.columns(3)
             with churn_col1:
                 st.metric("🔄 总修改次数", f"{df['churn_count'].sum():,}")
             with churn_col2:
-                avg_churn = df[df['churn_count'] > 0]['churn_count'].mean()
+                avg_churn = df[df["churn_count"] > 0]["churn_count"].mean()
                 st.metric("📊 平均修改次数", f"{avg_churn:.1f}")
             with churn_col3:
-                max_churn = df['churn_count'].max()
+                max_churn = df["churn_count"].max()
                 st.metric("🏆 最高修改次数", f"{max_churn}")
-            
+
             # 高频修改文件警告
-            high_churn = df_filtered[df_filtered['churn_count'] > 10].sort_values('churn_count', ascending=False)
+            high_churn = df_filtered[df_filtered["churn_count"] > 10].sort_values(
+                "churn_count", ascending=False
+            )
             if not high_churn.empty:
-                st.warning(f"⚠️ 发现 {len(high_churn)} 个高频修改文件（修改次数 > 10），建议重点关注稳定性")
+                st.warning(
+                    f"⚠️ 发现 {len(high_churn)} 个高频修改文件（修改次数 > 10），建议重点关注稳定性"
+                )
                 with st.expander("查看高频修改文件列表", expanded=False):
                     st.dataframe(
                         high_churn[["filename", "extension", "lines", "churn_count"]],
                         column_config={
                             "filename": "文件名",
                             "extension": "类型",
-                            "lines": st.column_config.NumberColumn("代码行数", format="%d"),
-                            "churn_count": st.column_config.NumberColumn("修改次数", format="%d"),
+                            "lines": st.column_config.NumberColumn(
+                                "代码行数", format="%d"
+                            ),
+                            "churn_count": st.column_config.NumberColumn(
+                                "修改次数", format="%d"
+                            ),
                         },
                         hide_index=True,
                         use_container_width=True,
                     )
         else:
             st.info("💡 所有文件修改次数均为 0 或已被过滤")
-    
+
     st.markdown("---")
 
     # --------------------------------------------------------
@@ -781,15 +845,13 @@ if scan_button:
     with sort_col1:
         # 如果有 churn_count 列，添加到排序选项
         sort_options = ["lines", "complexity", "size_kb", "filename"]
-        if 'churn_count' in df.columns:
+        if "churn_count" in df.columns:
             sort_options.insert(0, "churn_count")
-        
-        sort_by = st.selectbox(
-            "排序依据", sort_options
-        )
+
+        sort_by = st.selectbox("排序依据", sort_options)
 
     df_display = df_filtered.sort_values(sort_by, ascending=False)
-    
+
     # 根据是否有 churn_count 列动态配置列
     column_config = {
         "filename": "文件名",
@@ -802,10 +864,12 @@ if scan_button:
         "fixme": st.column_config.NumberColumn("FIXME", format="%d"),
         "hack": st.column_config.NumberColumn("HACK", format="%d"),
     }
-    
-    if 'churn_count' in df.columns:
-        column_config["churn_count"] = st.column_config.NumberColumn("修改次数", format="%d")
-    
+
+    if "churn_count" in df.columns:
+        column_config["churn_count"] = st.column_config.NumberColumn(
+            "修改次数", format="%d"
+        )
+
     st.dataframe(
         df_display,
         column_config=column_config,
@@ -817,14 +881,14 @@ if scan_button:
     # Top 10 巨型文件
     # --------------------------------------------------------
     st.markdown("### 🔥 Top 10 巨型文件")
-    
+
     # 根据是否有 churn_count 动态选择显示列
     columns_to_show = ["filename", "extension", "lines", "complexity", "size_kb"]
-    if 'churn_count' in df.columns:
+    if "churn_count" in df.columns:
         columns_to_show.append("churn_count")
-    
+
     top_files = df_filtered.nlargest(10, "lines")[columns_to_show]
-    
+
     # 动态配置列
     top_files_config = {
         "filename": "文件名",
@@ -833,10 +897,12 @@ if scan_button:
         "complexity": st.column_config.NumberColumn("复杂度", format="%.2f"),
         "size_kb": st.column_config.NumberColumn("大小 (KB)", format="%.2f"),
     }
-    
-    if 'churn_count' in df.columns:
-        top_files_config["churn_count"] = st.column_config.NumberColumn("修改次数", format="%d")
-    
+
+    if "churn_count" in df.columns:
+        top_files_config["churn_count"] = st.column_config.NumberColumn(
+            "修改次数", format="%d"
+        )
+
     st.dataframe(
         top_files,
         column_config=top_files_config,
